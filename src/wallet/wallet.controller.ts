@@ -8,6 +8,7 @@ import { GetUser } from '../common/decorators/get-user.decorator';
 import { User } from '../users/entities/user.entity';
 import { FundWalletDto } from './dto/fund-wallet.dto';
 import { ConvertCurrencyDto } from './dto/convert-currency.dto';
+import { TransferDto } from './dto/transfer.dto';
 
 @ApiTags('Wallet')
 @ApiBearerAuth('JWT-auth')
@@ -40,5 +41,12 @@ export class WalletController {
   @ApiOperation({ summary: 'Trade NGN ↔ foreign currency (must involve NGN)' })
   trade(@GetUser() user: User, @Body() dto: ConvertCurrencyDto) {
     return this.walletService.trade(user.id, dto);
+  }
+
+  @Post('transfer')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Transfer funds to another user in any supported currency' })
+  transfer(@GetUser() user: User, @Body() dto: TransferDto) {
+    return this.walletService.transfer(user.id, dto);
   }
 }

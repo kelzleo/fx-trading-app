@@ -11,6 +11,7 @@ import { Transaction, TransactionType, TransactionStatus } from '../transactions
 import { FxService } from '../fx/fx.service';
 import { FundWalletDto } from './dto/fund-wallet.dto';
 import { ConvertCurrencyDto } from './dto/convert-currency.dto';
+import { TransferDto } from './dto/transfer.dto';
 
 @Injectable()
 export class WalletService {
@@ -234,6 +235,96 @@ export class WalletService {
         to: { currency: to, amount: parseFloat(toAmount) },
         rate,
         reference,
+      };
+    });
+  }
+
+  async transfer(senderId: string, dto: TransferDto) {
+    const currency = dto.currency.toUpperCase();
+    const reference = uuidv4();
+
+    if (senderId === dto.recipientId) {
+      throw new BadRequestException('Cannot transfer to yourself');
+    }
+
+    return this.dataSource.transaction(async (manager: EntityManager) => {
+      const senderWallet = await manager.findOne(Wallet, {
+        where: { userId: senderId },
+      });
+      if (!senderWallet) throw new NotFoundException('Sender wallet not found');
+
+      const recipientWallet = await manager.findOne(Wallet, {
+        where: { userId: dto.recipientId },
+      });
+      if (!recipientWallet) throw new NotFoundException('Recipient wallet not found');
+
+      const senderBalance = await manager.findOne(WalletBalance, {
+        where: { walletId: senderWallet.id, currency },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!senderBalance || new Decimal(senderBalance.balance).lt(dto.amount)) {
+        throw new BadRequestException(
+          `Insufficient ${currency} balance. Available: ${senderBalance?.balance ?? 0}`,
+        );
+      }
+
+      senderBalance.balance = new Decimal(senderBalance.balance)
+        .minus(dto.amount)
+        .toString();
+      await manager.save(WalletBalance, senderBalance);
+
+      let recipientBalance = await manager.findOne(WalletBalance, {
+        where: { walletId: recipientWallet.id, currency },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!recipientBalance) {
+        recipientBalance = manager.create(WalletBalance, {
+          walletId: recipientWallet.id,
+          currency,
+          balance: '0',
+        });
+      }
+
+      recipientBalance.balance = new Decimal(recipientBalance.balance)
+        .plus(dto.amount)
+        .toString();
+      await manager.save(WalletBalance, recipientBalance);
+
+      const senderTx = manager.create(Transaction, {
+        userId: senderId,
+        type: TransactionType.TRANSFER,
+        status: TransactionStatus.SUCCESS,
+        fromCurrency: currency,
+        toCurrency: currency,
+        fromAmount: dto.amount.toString(),
+        toAmount: dto.amount.toString(),
+        rateUsed: '1',
+        reference,
+        description: `Transfer of ${dto.amount} ${currency} to user ${dto.recipientId}`,
+      });
+      await manager.save(Transaction, senderTx);
+
+      const recipientTx = manager.create(Transaction, {
+        userId: dto.recipientId,
+        type: TransactionType.TRANSFER,
+        status: TransactionStatus.SUCCESS,
+        fromCurrency: currency,
+        toCurrency: currency,
+        fromAmount: dto.amount.toString(),
+        toAmount: dto.amount.toString(),
+        rateUsed: '1',
+        reference,
+        description: `Received ${dto.amount} ${currency} from user ${senderId}`,
+      });
+      await manager.save(Transaction, recipientTx);
+
+      return {
+        message: 'Transfer successful',
+        reference,
+        from: { userId: senderId, currency, amount: dto.amount },
+        to: { userId: dto.recipientId, currency, amount: dto.amount },
       };
     });
   }
